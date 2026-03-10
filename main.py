@@ -6,21 +6,28 @@ import os
 from datetime import datetime
 from dateutil.relativedelta import relativedelta
 import time
+from tqdm import tqdm
 
 URL = "https://wuedata.water.ca.gov/awwa_plans"
-FILE_NAME = "output.html"
+FILE_NAME = "out.html"
 FILE_URL_START = "https://wuedata.water.ca.gov"
 
 CURRENT_DATE = datetime(2026, 1, 1)
 
 MAX_RETRIES = 3
 RETRY_DELAY = 0.5
+LOG_FILE = "log.txt"
 
 """
 For every sheet, if Unit Real Losses on Dashboard >= 16 and the date of the sheet is within last 3 years
 Then record the sheet's contacts etc (name, phone, email etc), include the data
 convert everything into an excel sheet
 """
+
+def log(msg):
+    """Write a message to the log file."""
+    with open(LOG_FILE, 'a', encoding='utf-8') as f:
+        f.write(msg + '\n')
 
 def get_start_date(row):
     """Extract the third date column (index 5) from a row."""
@@ -146,10 +153,13 @@ def download_file(href, output_dir='./saved'):
         for chunk in response.iter_content(chunk_size=8192):
             f.write(chunk)
     
-    print(f"Saved: {filepath}")
+    log(f"Saved: {filepath}")
     return filepath
 
 def main():
+    # Clear log file at the start of each run
+    open(LOG_FILE, 'w').close()
+
     html_content = None
     try:
         with open(FILE_NAME, 'r', encoding='utf-8') as file:
@@ -157,6 +167,7 @@ def main():
 
     except FileNotFoundError:
         try:
+            log("Downloading from webpage")
             response = requests.get(URL)
             # Check if the request was successful
             response.raise_for_status() 
@@ -164,10 +175,10 @@ def main():
             html_content = response.text
 
         except requests.exceptions.RequestException as e:
-            print(f"An error occurred: {e}")
+            log(f"An error occurred: {e}")
 
     if html_content is None:
-        print("Failed to retrieve webpage")
+        log("Failed to retrieve webpage")
         return
 
     soup = BeautifulSoup(html_content, 'html.parser')
@@ -188,13 +199,13 @@ def main():
     data_rows = rows[2:]
 
     collected_rows = []
-    for row in data_rows:
+    for row in tqdm(data_rows, desc="Processing rows", file=__import__('sys').stdout):
         # --- Date filter ---
         pws_id, start_date, end_date = get_row_data(row)
         if end_date is None:
             continue
         if not is_within_3_years(end_date, CURRENT_DATE):
-            print(f"Skipping row — date {end_date.date()} not within 3 years of {CURRENT_DATE.date()}")
+            log(f"Skipping row — date {end_date.date()} not within 3 years of {CURRENT_DATE.date()}")
             continue
 
         # --- Get file ---
@@ -211,21 +222,21 @@ def main():
             if not downloaded_path.endswith(".bin"):
                 break  # success
             
-            print(f"Got .bin file, attempt {attempt + 1}/{MAX_RETRIES}, retrying in {RETRY_DELAY}s...")
+            log(f"Got .bin file, attempt {attempt + 1}/{MAX_RETRIES}, retrying in {RETRY_DELAY}s...")
             time.sleep(RETRY_DELAY)
 
         if downloaded_path is None or downloaded_path.endswith(".bin"):
-            print(f"Failed to download after {MAX_RETRIES} attempts, skipping row.")
+            log(f"Failed to download after {MAX_RETRIES} attempts, skipping row.")
             continue  # skip to next row in the for loop
 
         # --- Process ---
         utility_name, contact_name, email, phone_number, unit_real_losses = process_worksheet(downloaded_path)
 
         if utility_name is None or contact_name is None or email is None or phone_number is None or unit_real_losses is None:
-            print(f"Failed to process worksheet {spreadsheet_link}, skipping")
+            log(f"Failed to process worksheet {spreadsheet_link}, skipping")
             continue
 
-        print(f"Sheet data: {utility_name}, {contact_name}, {email}, {phone_number}, {unit_real_losses}")
+        log(f"Sheet data: {utility_name}, {contact_name}, {email}, {phone_number}, {unit_real_losses}")
 
         if unit_real_losses >= 16:
             collected_rows.append({
@@ -243,9 +254,9 @@ def main():
         # --- Clean up ---
         if os.path.exists(downloaded_path):
             os.remove(downloaded_path)
-            print(f"Deleted: {downloaded_path}")
+            log(f"Deleted: {downloaded_path}")
         else:
-            print("File not found")
+            log("File not found")
         
     # --- Put everything in result excel ---
     result_df = pd.concat([result_df, pd.DataFrame(collected_rows)], ignore_index=True)
